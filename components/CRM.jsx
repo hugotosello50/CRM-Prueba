@@ -15,7 +15,7 @@ import { supabase } from "../lib/supabaseClient";
 // ---------------------------------------------------------------------------
 // Storage (Supabase, una fila por usuario en la tabla crm_data)
 // ---------------------------------------------------------------------------
-const APP_VERSION = "2.72.0";
+const APP_VERSION = "2.73.0";
 
 // Tipos de relación con id fijo (los usa el código para auto-vincular y para los informes):
 // la empresa dueña de una obra, y la jerarquía de grupo (cabecera/subsidiaria).
@@ -2440,16 +2440,21 @@ function ResumenHoyModal({ core, setCore, acciones, setAcciones, onOpen, onClose
   };
 
   // PDF con exactamente lo que se ve en pantalla (incluye tramos desplegados y, si están
-  // abiertas, las actividades sin fecha), pensado para imprimir: casilla para tildar y dos
-  // renglones en blanco debajo de cada actividad para anotar a mano.
-  const [generandoPdf, setGenerandoPdf] = useState(false);
-  const generarPdf = async () => {
-    setGenerandoPdf(true);
+  // abiertas, las actividades sin fecha), pensado para imprimir con una casilla para tildar.
+  // "espaciado": dos renglones en blanco debajo de cada actividad para anotar a mano.
+  // "resumido": letra dos puntos más chica y sin renglones, para que entre en menos hojas.
+  const [generandoPdf, setGenerandoPdf] = useState(null);
+  const generarPdf = async (modo) => {
+    setGenerandoPdf(modo);
     try {
+      const resumido = modo === "resumido";
+      const pt = (n) => n - (resumido ? 2 : 0);
+      const RENGLONES = resumido ? 0 : 2;
+      const CASILLA = resumido ? 3.2 : 3.8;
       const { jsPDF } = await import("jspdf");
       const doc = new jsPDF({ unit: "mm", format: "a4" });
       const ANCHO = 210, ALTO = 297, MARGEN = 15, PIE = 12;
-      const xTexto = MARGEN + 7;
+      const xTexto = MARGEN + CASILLA + 3.2;
       const anchoTexto = ANCHO - xTexto - MARGEN;
       let y = MARGEN;
 
@@ -2469,16 +2474,16 @@ function ResumenHoyModal({ core, setCore, acciones, setAcciones, onOpen, onClose
         return { alto, dibujar: () => { fuente(size, estilo, color); doc.text(lineas, x, y + size * 0.35); y += alto; } };
       };
 
-      const t1 = texto(core.parametros.tituloApp || "Seguimiento comercial", MARGEN, 16, "bold", [42, 33, 24], ANCHO - 2 * MARGEN);
+      const t1 = texto(core.parametros.tituloApp || "Seguimiento comercial", MARGEN, pt(16), "bold", [42, 33, 24], ANCHO - 2 * MARGEN);
       t1.dibujar();
       y += 1;
-      const t2 = texto(`Resumen del ${nombreDia(t)} ${fmtDate(t)}`, MARGEN, 11, "normal", [107, 99, 82], ANCHO - 2 * MARGEN);
+      const t2 = texto(`Resumen del ${nombreDia(t)} ${fmtDate(t)}`, MARGEN, pt(11), "normal", [107, 99, 82], ANCHO - 2 * MARGEN);
       t2.dibujar();
       y += 2;
       doc.setDrawColor(201, 193, 174);
       doc.setLineWidth(0.4);
       doc.line(MARGEN, y, ANCHO - MARGEN, y);
-      y += 6;
+      y += resumido ? 4 : 6;
 
       const secciones = [
         { titulo: "Hoy", items: hoy, vacio: "Nada programado para hoy." },
@@ -2490,45 +2495,46 @@ function ResumenHoyModal({ core, setCore, acciones, setAcciones, onOpen, onClose
       ];
 
       for (const sec of secciones) {
-        const cab = texto(`${sec.titulo}${sec.items.length > 0 ? ` (${sec.items.length})` : ""}`, MARGEN, 12, "bold", sec.titulo === "Vencidas" ? [176, 58, 46] : [42, 33, 24], ANCHO - 2 * MARGEN);
+        const cab = texto(`${sec.titulo}${sec.items.length > 0 ? ` (${sec.items.length})` : ""}`, MARGEN, pt(12), "bold", sec.titulo === "Vencidas" ? [176, 58, 46] : [42, 33, 24], ANCHO - 2 * MARGEN);
         nuevaPaginaSiHaceFalta(cab.alto + 12);
         cab.dibujar();
-        y += 2;
+        y += resumido ? 1.5 : 2;
         if (sec.items.length === 0) {
-          const v = texto(sec.vacio, MARGEN, 9, "italic", [166, 156, 136], ANCHO - 2 * MARGEN);
+          const v = texto(sec.vacio, MARGEN, pt(9), "italic", [166, 156, 136], ANCHO - 2 * MARGEN);
           v.dibujar();
-          y += 5;
+          y += resumido ? 3.5 : 5;
           continue;
         }
         for (const tipo of TIPOS_EVENTO_RESUMEN) {
           const items = sec.items.filter((e) => e.tipo === tipo);
           if (items.length === 0) continue;
-          const sub = texto(TITULOS_EVENTO_RESUMEN[tipo], MARGEN, 8, "bold", [138, 130, 114], ANCHO - 2 * MARGEN);
-          nuevaPaginaSiHaceFalta(sub.alto + 20);
+          const sub = texto(TITULOS_EVENTO_RESUMEN[tipo], MARGEN, pt(8), "bold", [138, 130, 114], ANCHO - 2 * MARGEN);
+          nuevaPaginaSiHaceFalta(sub.alto + (resumido ? 10 : 20));
           sub.dibujar();
-          y += 1.5;
+          y += resumido ? 1 : 1.5;
           for (const e of items) {
             const d = datosEvento(e);
             if (!d) continue;
             const prefijo = e.fecha ? `${fmtDateHora(e.fecha, d.hora, core.parametros.formatoHora, true)} · ` : "";
-            const tit = texto(prefijo + d.titulo, xTexto, 10, "bold", [42, 33, 24], anchoTexto);
-            const det = d.detalle ? texto(d.detalle, xTexto, 9, "normal", [107, 99, 82], anchoTexto) : null;
+            const tit = texto(prefijo + d.titulo, xTexto, pt(10), "bold", [42, 33, 24], anchoTexto);
+            const det = d.detalle ? texto(d.detalle, xTexto, pt(9), "normal", [107, 99, 82], anchoTexto) : null;
             const RENGLON = 7;
-            const altoItem = tit.alto + (det ? det.alto + 0.8 : 0) + 2 * RENGLON + 4;
+            const despues = resumido ? 1.8 : 4;
+            const altoItem = tit.alto + (det ? det.alto + 0.8 : 0) + RENGLONES * RENGLON + despues;
             nuevaPaginaSiHaceFalta(altoItem);
             doc.setDrawColor(120, 112, 96);
             doc.setLineWidth(0.3);
-            doc.rect(MARGEN, y + 0.3, 3.8, 3.8);
+            doc.rect(MARGEN, y + 0.3, CASILLA, CASILLA);
             tit.dibujar();
-            if (det) { y += 0.8; det.dibujar(); }
+            if (det) { y += resumido ? 0.5 : 0.8; det.dibujar(); }
             doc.setDrawColor(210, 204, 190);
             doc.setLineWidth(0.2);
-            for (let i = 0; i < 2; i++) { y += RENGLON; doc.line(xTexto, y, ANCHO - MARGEN, y); }
-            y += 4;
+            for (let i = 0; i < RENGLONES; i++) { y += RENGLON; doc.line(xTexto, y, ANCHO - MARGEN, y); }
+            y += despues;
           }
           y += 1;
         }
-        y += 3;
+        y += resumido ? 2 : 3;
       }
 
       const totalPaginas = doc.getNumberOfPages();
@@ -2539,9 +2545,9 @@ function ResumenHoyModal({ core, setCore, acciones, setAcciones, onOpen, onClose
         doc.setTextColor(166, 156, 136);
         doc.text(`Página ${p} de ${totalPaginas}`, ANCHO - MARGEN, ALTO - MARGEN + 4, { align: "right" });
       }
-      doc.save(`resumen-${t}.pdf`);
+      doc.save(`resumen-${t}${resumido ? "-resumido" : ""}.pdf`);
     } finally {
-      setGenerandoPdf(false);
+      setGenerandoPdf(null);
     }
   };
 
@@ -2600,14 +2606,19 @@ function ResumenHoyModal({ core, setCore, acciones, setAcciones, onOpen, onClose
             {sinFecha.length === 0 ? <p className="text-xs text-[#A69C88]">No hay actividades sin fecha.</p> : <Grupo items={sinFecha} />}
           </div>
         )}
-        <button
-          type="button"
-          onClick={generarPdf}
-          disabled={generandoPdf}
-          className="w-full border border-[#D8D2C4] rounded-sm py-2 text-xs font-bold text-[#2A2118] mt-3 flex items-center justify-center gap-1.5 disabled:opacity-60"
-        >
-          <FileDown size={14} /> {generandoPdf ? "Generando PDF..." : "Generar PDF"}
-        </button>
+        <div className="flex gap-2 mt-3">
+          {[["resumido", "PDF resumido"], ["espaciado", "PDF espaciado"]].map(([modo, etiqueta]) => (
+            <button
+              key={modo}
+              type="button"
+              onClick={() => generarPdf(modo)}
+              disabled={!!generandoPdf}
+              className="flex-1 border border-[#D8D2C4] rounded-sm py-2 text-xs font-bold text-[#2A2118] flex items-center justify-center gap-1.5 disabled:opacity-60"
+            >
+              <FileDown size={14} /> {generandoPdf === modo ? "Generando..." : etiqueta}
+            </button>
+          ))}
+        </div>
         {seleccionModo && seleccionados.size > 0 && <div className="h-24" />}
       </div>
       {seleccionModo && seleccionados.size > 0 && (
