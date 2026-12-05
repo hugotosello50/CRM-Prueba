@@ -8,14 +8,14 @@ import {
   HardHat, CalendarClock, Trash2, Pencil, Check, AlertTriangle,
   Tag, Star, ListChecks, Repeat, ArrowLeft, ArrowDownAZ, ArrowUpAZ, GitBranch,
   BarChart3, FileSpreadsheet, Download, Trello, LogOut, Menu, Tags, FolderKanban, Layers,
-  FileText, Image as ImageIcon, Bell, Link2, CheckSquare, Square, Sparkles, Mic,
+  FileText, Image as ImageIcon, Bell, Link2, CheckSquare, Square, Sparkles, Mic, FileDown,
 } from "lucide-react";
 import { supabase } from "../lib/supabaseClient";
 
 // ---------------------------------------------------------------------------
 // Storage (Supabase, una fila por usuario en la tabla crm_data)
 // ---------------------------------------------------------------------------
-const APP_VERSION = "2.71.0";
+const APP_VERSION = "2.72.0";
 
 // Tipos de relación con id fijo (los usa el código para auto-vincular y para los informes):
 // la empresa dueña de una obra, y la jerarquía de grupo (cabecera/subsidiaria).
@@ -2376,41 +2376,40 @@ function ResumenHoyModal({ core, setCore, acciones, setAcciones, onOpen, onClose
   // eventos con fecha (no se muestra en el bloque "Sin fecha").
   const Prefijo = ({ fecha, hora }) => fecha ? <span className="font-normal text-xs text-[#6B6352]">{fmtDateHora(fecha, hora, core.parametros.formatoHora, true)} · </span> : null;
 
-  const Fila = ({ e }) => {
+  // Textos de un evento (título, detalle y hora), compartidos por la fila en pantalla y el PDF.
+  const datosEvento = (e) => {
     const hiloDestino = e.hilo || core.hilos.find((h) => h.id === e.accion?.hiloId);
     if (!hiloDestino) return null;
+    if (e.tipo === "tarea") {
+      return { hiloDestino, hora: hiloDestino.hora, titulo: textoPlanoDeMenciones(hiloDestino.titulo), detalle: textoPlanoDeMenciones((hiloDestino.notas || []).at(-1)?.texto || "") };
+    }
+    if (e.tipo === "subtarea") {
+      return { hiloDestino, hora: e.subtarea.hora, titulo: textoPlanoDeMenciones(e.subtarea.texto), detalle: textoPlanoDeMenciones(hiloDestino.titulo) };
+    }
+    const a = e.accion;
+    const tipoAccion = core.tiposAccion.find((ta) => ta.id === a.tipoAccionId);
+    const esTarea = e.tipo === "accionTarea";
+    const persona = esTarea ? null : personaPrincipalDeHilo(hiloDestino, core);
+    return {
+      hiloDestino,
+      hora: a.horaProgramada,
+      titulo: textoPlanoDeMenciones(esTarea ? hiloDestino.titulo : (persona?.nombre || hiloDestino.titulo)),
+      detalle: textoPlanoDeMenciones([tipoAccion?.nombre, esTarea ? "" : hiloDestino.titulo, a.notaPlanificada].filter(Boolean).join(" · ")),
+    };
+  };
+
+  const Fila = ({ e }) => {
+    const d = datosEvento(e);
+    if (!d) return null;
+    const { hiloDestino } = d;
     const seleccionado = seleccionados.has(e.key);
 
-    let contenido;
-    if (e.tipo === "tarea") {
-      contenido = (
-        <div className="min-w-0 flex-1">
-          <p className="text-sm font-semibold text-[#2A2118] truncate"><Prefijo fecha={e.fecha} hora={hiloDestino.hora} />{textoPlanoDeMenciones(hiloDestino.titulo)}</p>
-          {(hiloDestino.notas || []).length > 0 && (
-            <p className="text-xs text-[#6B6352] truncate">{textoPlanoDeMenciones((hiloDestino.notas || []).at(-1)?.texto)}</p>
-          )}
-        </div>
-      );
-    } else if (e.tipo === "subtarea") {
-      const s = e.subtarea;
-      contenido = (
-        <div className="min-w-0 flex-1">
-          <p className="text-sm font-semibold text-[#2A2118] truncate"><Prefijo fecha={e.fecha} hora={s.hora} />{textoPlanoDeMenciones(s.texto)}</p>
-          <p className="text-xs text-[#6B6352] truncate">{textoPlanoDeMenciones(hiloDestino.titulo)}</p>
-        </div>
-      );
-    } else {
-      const a = e.accion;
-      const tipoAccion = core.tiposAccion.find((ta) => ta.id === a.tipoAccionId);
-      const esTarea = e.tipo === "accionTarea";
-      const persona = esTarea ? null : personaPrincipalDeHilo(hiloDestino, core);
-      contenido = (
-        <div className="min-w-0 flex-1">
-          <p className="text-sm font-semibold text-[#2A2118] truncate"><Prefijo fecha={e.fecha} hora={a.horaProgramada} />{textoPlanoDeMenciones(esTarea ? hiloDestino.titulo : (persona?.nombre || hiloDestino.titulo))}</p>
-          <p className="text-xs text-[#6B6352] truncate">{textoPlanoDeMenciones([tipoAccion?.nombre, esTarea ? "" : hiloDestino.titulo, a.notaPlanificada].filter(Boolean).join(" · "))}</p>
-        </div>
-      );
-    }
+    const contenido = (
+      <div className="min-w-0 flex-1">
+        <p className="text-sm font-semibold text-[#2A2118] truncate"><Prefijo fecha={e.fecha} hora={d.hora} />{d.titulo}</p>
+        {d.detalle && <p className="text-xs text-[#6B6352] truncate">{d.detalle}</p>}
+      </div>
+    );
 
     return (
       <button
@@ -2438,6 +2437,112 @@ function ResumenHoyModal({ core, setCore, acciones, setAcciones, onOpen, onClose
         ))}
       </>
     );
+  };
+
+  // PDF con exactamente lo que se ve en pantalla (incluye tramos desplegados y, si están
+  // abiertas, las actividades sin fecha), pensado para imprimir: casilla para tildar y dos
+  // renglones en blanco debajo de cada actividad para anotar a mano.
+  const [generandoPdf, setGenerandoPdf] = useState(false);
+  const generarPdf = async () => {
+    setGenerandoPdf(true);
+    try {
+      const { jsPDF } = await import("jspdf");
+      const doc = new jsPDF({ unit: "mm", format: "a4" });
+      const ANCHO = 210, ALTO = 297, MARGEN = 15, PIE = 12;
+      const xTexto = MARGEN + 7;
+      const anchoTexto = ANCHO - xTexto - MARGEN;
+      let y = MARGEN;
+
+      const nuevaPaginaSiHaceFalta = (alto) => {
+        if (y + alto > ALTO - MARGEN - PIE) { doc.addPage(); y = MARGEN; }
+      };
+      const fuente = (size, estilo, color) => {
+        doc.setFont("helvetica", estilo);
+        doc.setFontSize(size);
+        doc.setTextColor(...color);
+      };
+      // Mide un texto (con corte de línea) sin dibujarlo; "dibujar" lo escribe en "y" y avanza.
+      const texto = (str, x, size, estilo, color, ancho) => {
+        fuente(size, estilo, color);
+        const lineas = doc.splitTextToSize(str, ancho);
+        const alto = lineas.length * size * 0.42;
+        return { alto, dibujar: () => { fuente(size, estilo, color); doc.text(lineas, x, y + size * 0.35); y += alto; } };
+      };
+
+      const t1 = texto(core.parametros.tituloApp || "Seguimiento comercial", MARGEN, 16, "bold", [42, 33, 24], ANCHO - 2 * MARGEN);
+      t1.dibujar();
+      y += 1;
+      const t2 = texto(`Resumen del ${nombreDia(t)} ${fmtDate(t)}`, MARGEN, 11, "normal", [107, 99, 82], ANCHO - 2 * MARGEN);
+      t2.dibujar();
+      y += 2;
+      doc.setDrawColor(201, 193, 174);
+      doc.setLineWidth(0.4);
+      doc.line(MARGEN, y, ANCHO - MARGEN, y);
+      y += 6;
+
+      const secciones = [
+        { titulo: "Hoy", items: hoy, vacio: "Nada programado para hoy." },
+        { titulo: "Vencidas", items: vencidas, vacio: "No hay pendientes vencidas." },
+        { titulo: "Próximos", items: proximosDefault, vacio: "Nada programado por ahora." },
+        ...tramos.map((tr) => ({ titulo: `Del ${nombreDia(tr.desde)} ${fmtDate(tr.desde)} al ${nombreDia(tr.hasta)} ${fmtDate(tr.hasta)}`, items: tr.items, vacio: "Nada programado en este tramo." })),
+        ...(mostroTodas ? [{ titulo: "Todas las siguientes", items: masAlla, vacio: "Nada más programado." }] : []),
+        ...(verSinFecha ? [{ titulo: "Actividades sin fecha", items: sinFecha, vacio: "No hay actividades sin fecha." }] : []),
+      ];
+
+      for (const sec of secciones) {
+        const cab = texto(`${sec.titulo}${sec.items.length > 0 ? ` (${sec.items.length})` : ""}`, MARGEN, 12, "bold", sec.titulo === "Vencidas" ? [176, 58, 46] : [42, 33, 24], ANCHO - 2 * MARGEN);
+        nuevaPaginaSiHaceFalta(cab.alto + 12);
+        cab.dibujar();
+        y += 2;
+        if (sec.items.length === 0) {
+          const v = texto(sec.vacio, MARGEN, 9, "italic", [166, 156, 136], ANCHO - 2 * MARGEN);
+          v.dibujar();
+          y += 5;
+          continue;
+        }
+        for (const tipo of TIPOS_EVENTO_RESUMEN) {
+          const items = sec.items.filter((e) => e.tipo === tipo);
+          if (items.length === 0) continue;
+          const sub = texto(TITULOS_EVENTO_RESUMEN[tipo], MARGEN, 8, "bold", [138, 130, 114], ANCHO - 2 * MARGEN);
+          nuevaPaginaSiHaceFalta(sub.alto + 20);
+          sub.dibujar();
+          y += 1.5;
+          for (const e of items) {
+            const d = datosEvento(e);
+            if (!d) continue;
+            const prefijo = e.fecha ? `${fmtDateHora(e.fecha, d.hora, core.parametros.formatoHora, true)} · ` : "";
+            const tit = texto(prefijo + d.titulo, xTexto, 10, "bold", [42, 33, 24], anchoTexto);
+            const det = d.detalle ? texto(d.detalle, xTexto, 9, "normal", [107, 99, 82], anchoTexto) : null;
+            const RENGLON = 7;
+            const altoItem = tit.alto + (det ? det.alto + 0.8 : 0) + 2 * RENGLON + 4;
+            nuevaPaginaSiHaceFalta(altoItem);
+            doc.setDrawColor(120, 112, 96);
+            doc.setLineWidth(0.3);
+            doc.rect(MARGEN, y + 0.3, 3.8, 3.8);
+            tit.dibujar();
+            if (det) { y += 0.8; det.dibujar(); }
+            doc.setDrawColor(210, 204, 190);
+            doc.setLineWidth(0.2);
+            for (let i = 0; i < 2; i++) { y += RENGLON; doc.line(xTexto, y, ANCHO - MARGEN, y); }
+            y += 4;
+          }
+          y += 1;
+        }
+        y += 3;
+      }
+
+      const totalPaginas = doc.getNumberOfPages();
+      for (let p = 1; p <= totalPaginas; p++) {
+        doc.setPage(p);
+        doc.setFont("helvetica", "normal");
+        doc.setFontSize(8);
+        doc.setTextColor(166, 156, 136);
+        doc.text(`Página ${p} de ${totalPaginas}`, ANCHO - MARGEN, ALTO - MARGEN + 4, { align: "right" });
+      }
+      doc.save(`resumen-${t}.pdf`);
+    } finally {
+      setGenerandoPdf(false);
+    }
   };
 
   const Bloque = ({ titulo, tono, items, vacio }) => (
@@ -2495,6 +2600,14 @@ function ResumenHoyModal({ core, setCore, acciones, setAcciones, onOpen, onClose
             {sinFecha.length === 0 ? <p className="text-xs text-[#A69C88]">No hay actividades sin fecha.</p> : <Grupo items={sinFecha} />}
           </div>
         )}
+        <button
+          type="button"
+          onClick={generarPdf}
+          disabled={generandoPdf}
+          className="w-full border border-[#D8D2C4] rounded-sm py-2 text-xs font-bold text-[#2A2118] mt-3 flex items-center justify-center gap-1.5 disabled:opacity-60"
+        >
+          <FileDown size={14} /> {generandoPdf ? "Generando PDF..." : "Generar PDF"}
+        </button>
         {seleccionModo && seleccionados.size > 0 && <div className="h-24" />}
       </div>
       {seleccionModo && seleccionados.size > 0 && (
