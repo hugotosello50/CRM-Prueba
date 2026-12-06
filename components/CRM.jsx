@@ -15,7 +15,7 @@ import { supabase } from "../lib/supabaseClient";
 // ---------------------------------------------------------------------------
 // Storage (Supabase, una fila por usuario en la tabla crm_data)
 // ---------------------------------------------------------------------------
-const APP_VERSION = "2.73.0";
+const APP_VERSION = "2.74.0";
 
 // Tipos de relación con id fijo (los usa el código para auto-vincular y para los informes):
 // la empresa dueña de una obra, y la jerarquía de grupo (cabecera/subsidiaria).
@@ -3815,11 +3815,21 @@ function CasillaFinalizar({ hilo, acciones, setAcciones, setCore, size = 20 }) {
   const [preguntandoRecurrente, setPreguntandoRecurrente] = useState(false);
   const completarOcurrencia = (notaHecho) => {
     const p = pendienteRecurrente;
+    const proxima = proximaFechaRecurrente(p.fechaProgramada, p.fechaAncla, p.repiteCadaN, p.repiteUnidad);
+    // Las subtareas funcionan como checklist que se repite: vuelven a quedar sin tildar y, las
+    // que tienen fecha, se corren lo mismo que la tarea (así no quedan vencidas en el ciclo nuevo).
+    const corrimiento = diasEntre(p.fechaProgramada, proxima);
+    setCore((prev) => ({
+      ...prev,
+      hilos: prev.hilos.map((h) => (h.id === hilo.id
+        ? { ...h, subtareas: (h.subtareas || []).map((s) => ({ ...s, hecha: false, fecha: s.fecha ? addDaysISO(s.fecha, corrimiento) : s.fecha, avisoEnviado: false, avisoVistoEnApp: false })) }
+        : h)),
+    }));
     setAcciones((prev) => {
       const numero = Math.max(0, ...prev.map((a) => a.numero || 0)) + 1;
       const nueva = {
         ...p, id: uid("A"), estado: "Pendiente", fechaRealizada: "", notaHecho: "",
-        fechaProgramada: proximaFechaRecurrente(p.fechaProgramada, p.fechaAncla, p.repiteCadaN, p.repiteUnidad),
+        fechaProgramada: proxima,
         fechaAncla: p.fechaAncla || p.fechaProgramada,
         origenId: p.id, destinoId: null, numero, fechaCreacion: todayISO(), secuencia: Date.now() + 1,
         avisoEnviado: false, avisoVistoEnApp: false,
@@ -3893,7 +3903,7 @@ function CompletarRecurrenteForm({ pendiente, onCompletar, onFinalizar }) {
   const proxima = proximaFechaRecurrente(pendiente.fechaProgramada, pendiente.fechaAncla, pendiente.repiteCadaN, pendiente.repiteUnidad);
   return (
     <div>
-      <p className="text-sm text-[#2A2118] mb-3">Se repite cada {pendiente.repiteCadaN} {pendiente.repiteUnidad}. Al completarla, la próxima queda programada para el <span className="font-bold">{fmtDate(proxima)}</span>.</p>
+      <p className="text-sm text-[#2A2118] mb-3">Se repite cada {pendiente.repiteCadaN} {pendiente.repiteUnidad}. Al completarla, la próxima queda programada para el <span className="font-bold">{fmtDate(proxima)}</span> y las subtareas vuelven a quedar sin tildar.</p>
       <Field label="¿Qué hiciste? (opcional, queda en el historial)">
         <textarea autoFocus className={inputCls} rows={2} value={nota} onChange={(e) => setNota(e.target.value)} />
       </Field>
