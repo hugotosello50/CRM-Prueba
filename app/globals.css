@@ -7,3 +7,19 @@
   from { transform: translateY(-100%); opacity: 0; }
   to { transform: translateY(0); opacity: 1; }
 }
+
+/* Elemento señalado al abrir un hilo desde el Resumen de hoy: queda resaltado hasta que se lo
+   toca o se sale de la pantalla; al entrar titila una vez para ubicarlo rápido. */
+.foco-resaltado {
+  background-color: #FFF4C2 !important;
+  outline: 2px solid var(--tema-acento);
+  outline-offset: 2px;
+  border-radius: 2px;
+  font-weight: 700;
+  animation: focoTitila 0.9s ease-in-out 1;
+}
+.foco-resaltado * { font-weight: 700; }
+@keyframes focoTitila {
+  0%, 100% { outline-color: var(--tema-acento); }
+  50% { outline-color: transparent; background-color: #FFE680; }
+}

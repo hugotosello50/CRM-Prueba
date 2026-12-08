@@ -15,7 +15,7 @@ import { supabase } from "../lib/supabaseClient";
 // ---------------------------------------------------------------------------
 // Storage (Supabase, una fila por usuario en la tabla crm_data)
 // ---------------------------------------------------------------------------
-const APP_VERSION = "2.74.0";
+const APP_VERSION = "2.75.0";
 
 // Tipos de relación con id fijo (los usa el código para auto-vincular y para los informes):
 // la empresa dueña de una obra, y la jerarquía de grupo (cabecera/subsidiaria).
@@ -2043,7 +2043,8 @@ export default function CRM({ userId, onLogout }) {
     return <div className="min-h-screen bg-[#F7F5F0] flex items-center justify-center text-[#A69C88] text-sm">Cargando...</div>;
   }
 
-  const openDetail = (type, id) => { setDetail({ type, id }); };
+  // "foco" (opcional): qué elemento puntual resaltar al abrir, ej. { tipo: "subtarea", id }.
+  const openDetail = (type, id, foco = null) => { setDetail({ type, id, foco, abierto: Date.now() }); };
   const closeDetail = () => setDetail(null);
 
   const NAV = [
@@ -2398,6 +2399,14 @@ function ResumenHoyModal({ core, setCore, acciones, setAcciones, onOpen, onClose
     };
   };
 
+  // Qué elemento resaltar al abrir el hilo desde el resumen (una tarea sin fecha no tiene nada
+  // más puntual que la tarea misma).
+  const focoDeEvento = (e) => {
+    if (e.tipo === "subtarea") return { tipo: "subtarea", id: e.subtarea.id };
+    if (e.accion) return { tipo: "accion", id: e.accion.id };
+    return null;
+  };
+
   const Fila = ({ e }) => {
     const d = datosEvento(e);
     if (!d) return null;
@@ -2413,7 +2422,7 @@ function ResumenHoyModal({ core, setCore, acciones, setAcciones, onOpen, onClose
 
     return (
       <button
-        onClick={() => { if (seleccionModo) toggleSeleccionado(e.key); else { onClose(); onOpen("hilo", hiloDestino.id); } }}
+        onClick={() => { if (seleccionModo) toggleSeleccionado(e.key); else { onClose(); onOpen("hilo", hiloDestino.id, focoDeEvento(e)); } }}
         className="w-full text-left bg-white border rounded-sm p-2.5 mb-1.5 flex items-center gap-2"
         style={{ borderColor: seleccionModo && seleccionado ? "var(--tema-acento)" : "#E4DECF", backgroundColor: seleccionModo && seleccionado ? "#FBEEE7" : undefined }}
       >
@@ -2701,7 +2710,7 @@ function DetailRouter({ detail, core, setCore, acciones, setAcciones, onClose, o
   if (detail.type === "persona") return <PersonaDetail id={detail.id} core={core} setCore={setCore} acciones={acciones} setAcciones={setAcciones} onClose={onClose} onOpen={onOpen} />;
   if (detail.type === "empresa") return <EmpresaDetail id={detail.id} core={core} setCore={setCore} acciones={acciones} setAcciones={setAcciones} onClose={onClose} onOpen={onOpen} />;
   if (detail.type === "obra") return <ObraDetail id={detail.id} core={core} setCore={setCore} acciones={acciones} setAcciones={setAcciones} onClose={onClose} onOpen={onOpen} />;
-  if (detail.type === "hilo") return <HiloScreen id={detail.id} core={core} setCore={setCore} acciones={acciones} setAcciones={setAcciones} onClose={onClose} onOpen={onOpen} />;
+  if (detail.type === "hilo") return <HiloScreen key={detail.abierto} id={detail.id} foco={detail.foco} core={core} setCore={setCore} acciones={acciones} setAcciones={setAcciones} onClose={onClose} onOpen={onOpen} />;
   return null;
 }
 
@@ -4507,7 +4516,7 @@ function KanbanView({ core, setCore, acciones, setAcciones, onOpen, t, soloTipo 
   );
 }
 
-function HiloAgendaCard({ hilo: hiloProp, accionesBucket, core, setCore, acciones, setAcciones, onOpen, t, onIniciarDrag, arrastrando, standalone }) {
+function HiloAgendaCard({ hilo: hiloProp, foco, accionesBucket, core, setCore, acciones, setAcciones, onOpen, t, onIniciarDrag, arrastrando, standalone }) {
   const [verEntidadesCompleto, setVerEntidadesCompleto] = useState(false);
   const [titulosTruncados, setTitulosTruncados] = useState(false);
   const nombreRef = useRef(null);
@@ -4529,13 +4538,26 @@ function HiloAgendaCard({ hilo: hiloProp, accionesBucket, core, setCore, accione
   const [verContextoPrimary, setVerContextoPrimary] = useState(false);
   const [verResumen, setVerResumen] = useState(false);
   const [verDetalle, setVerDetalle] = useState(false);
-  const [verSubtareas, setVerSubtareas] = useState(false);
+  const [verSubtareas, setVerSubtareas] = useState(foco?.tipo === "subtarea");
   const [verSubtareasFinalizadas, setVerSubtareasFinalizadas] = useState(false);
   const [verAdjuntos, setVerAdjuntos] = useState(false);
   const [showNuevaSubtarea, setShowNuevaSubtarea] = useState(false);
   const [editingSubtarea, setEditingSubtarea] = useState(null);
   const [deletingSubtareaId, setDeletingSubtareaId] = useState(null);
   const [confirmar, setConfirmar] = useState(null); // { texto, onConfirm }
+
+  // Elemento puntual a señalar al abrir (desde el Resumen de hoy): queda resaltado hasta que se
+  // lo toca o se sale de la pantalla. Al entrar se lleva a la vista.
+  const [focoActivo, setFocoActivo] = useState(foco || null);
+  useEffect(() => {
+    if (!foco) return;
+    const timer = setTimeout(() => document.querySelector('[data-foco="1"]')?.scrollIntoView({ block: "center", behavior: "smooth" }), 150);
+    return () => clearTimeout(timer);
+  }, []); // eslint-disable-line
+  const propsFoco = (tipo, idElemento) => (focoActivo?.tipo === tipo && focoActivo.id === idElemento
+    ? { "data-foco": "1", onClickCapture: () => setFocoActivo(null) }
+    : {});
+  const claseFoco = (tipo, idElemento) => (focoActivo?.tipo === tipo && focoActivo.id === idElemento ? " foco-resaltado" : "");
 
   // Arrastrar la tarjeta a otra pestaña del kanban: mantener presionada en cualquier parte
   // (mismo mecanismo de presión larga que reordenar pestañas) — el resto de las acciones de la
@@ -4904,7 +4926,7 @@ function HiloAgendaCard({ hilo: hiloProp, accionesBucket, core, setCore, accione
 
   // Checklist de subtareas (solo tareas) — se muestra adentro de "Ver/Ocultar detalles".
   const filaSubtarea = (s) => (
-    <div key={s.id} className="flex items-start gap-1.5 py-1">
+    <div key={s.id} className={`flex items-start gap-1.5 py-1${claseFoco("subtarea", s.id)}`} {...propsFoco("subtarea", s.id)}>
       <button
         type="button"
         onClick={() => toggleSubtarea(s.id)}
@@ -5114,7 +5136,7 @@ function HiloAgendaCard({ hilo: hiloProp, accionesBucket, core, setCore, accione
           <div className="min-w-0 flex-1">
             <p className="text-base font-extrabold text-[#2A2118] truncate" title={textoPlanoDeMenciones(hilo.titulo)}><TextoConMenciones texto={hilo.titulo} onOpen={onOpen} /></p>
             {primary && (primary.fechaProgramada || primary.horaProgramada) && (
-              <p className="text-[10px] text-[#8A8272] mt-0.5 flex items-center gap-1">
+              <p className={`text-[10px] text-[#8A8272] mt-0.5 inline-flex items-center gap-1${claseFoco("accion", primary.id)}`} {...propsFoco("accion", primary.id)}>
                 {primary.fechaProgramada ? fmtDateHora(primary.fechaProgramada, primary.horaProgramada, core.parametros.formatoHora) : fmtHora(primary.horaProgramada, core.parametros.formatoHora)}
                 {primary.aviso?.activo && <Bell size={10} className="shrink-0 text-[var(--tema-vinculo)]" aria-label="Tiene aviso programado" />}
                 {primary.recurrente && <Repeat size={10} className="shrink-0 text-[#8A8272]" aria-label="Tarea repetitiva" />}
@@ -5305,7 +5327,7 @@ function HiloAgendaCard({ hilo: hiloProp, accionesBucket, core, setCore, accione
       {primary && (
         <div className="flex items-start justify-between gap-2 mt-2">
           {primary.notaPlanificada ? (
-            <p className="text-xs font-bold text-[#2A2118] pl-2.5 flex-1 min-w-0" style={{ borderLeft: `10px solid ${colorBorde}` }}><TextoConMenciones texto={primary.notaPlanificada} onOpen={onOpen} /></p>
+            <p className={`text-xs font-bold text-[#2A2118] pl-2.5 flex-1 min-w-0${claseFoco("accion", primary.id)}`} style={{ borderLeft: `10px solid ${colorBorde}` }} {...propsFoco("accion", primary.id)}><TextoConMenciones texto={primary.notaPlanificada} onOpen={onOpen} /></p>
           ) : <span />}
           <div className="flex items-center gap-0.5 shrink-0">
             <IconBtn label="Editar acción" onClick={() => setEditingAccion(primary)}><Pencil size={16} /></IconBtn>
@@ -5339,7 +5361,7 @@ function HiloAgendaCard({ hilo: hiloProp, accionesBucket, core, setCore, accione
 
           {primary && tipoPrimary && <span className="min-w-0 flex-1 truncate text-right text-xs font-mono font-bold text-black" title={tipoPrimary.nombre}>{tipoPrimary.nombre}</span>}
           {primary && (
-            <span className="shrink-0 text-[10px] font-bold font-mono px-2 py-1 rounded-sm bg-[#F1DFB9] text-[#5C3F18]">
+            <span className={`shrink-0 text-[10px] font-bold font-mono px-2 py-1 rounded-sm bg-[#F1DFB9] text-[#5C3F18]${claseFoco("accion", primary.id)}`} {...propsFoco("accion", primary.id)}>
               {fmtDateHora(masUrgente.fechaProgramada, masUrgente.horaProgramada, core.parametros.formatoHora, true)}
             </span>
           )}
@@ -5447,12 +5469,12 @@ function HiloAgendaCard({ hilo: hiloProp, accionesBucket, core, setCore, accione
   );
 }
 
-function HiloScreen({ id, core, setCore, acciones, setAcciones, onClose, onOpen }) {
+function HiloScreen({ id, foco, core, setCore, acciones, setAcciones, onClose, onOpen }) {
   return (
     <div className="h-full flex flex-col">
       <div className="shrink-0"><BackHeader onClose={onClose} /></div>
       <div className="flex-1 min-h-0">
-        <HiloAgendaCard hilo={core.hilos.find((h) => h.id === id)} core={core} setCore={setCore} acciones={acciones} setAcciones={setAcciones} onOpen={onOpen} standalone />
+        <HiloAgendaCard hilo={core.hilos.find((h) => h.id === id)} foco={foco} core={core} setCore={setCore} acciones={acciones} setAcciones={setAcciones} onOpen={onOpen} standalone />
       </div>
     </div>
   );
