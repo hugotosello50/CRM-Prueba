@@ -15,7 +15,7 @@ import { supabase } from "../lib/supabaseClient";
 // ---------------------------------------------------------------------------
 // Storage (Supabase, una fila por usuario en la tabla crm_data)
 // ---------------------------------------------------------------------------
-const APP_VERSION = "2.75.0";
+const APP_VERSION = "2.76.0";
 
 // Tipos de relación con id fijo (los usa el código para auto-vincular y para los informes):
 // la empresa dueña de una obra, y la jerarquía de grupo (cabecera/subsidiaria).
@@ -2273,6 +2273,37 @@ function ResumenHoyModal({ core, setCore, acciones, setAcciones, onOpen, onClose
   const [fechaReprogramar, setFechaReprogramar] = useState(t);
   const [confirmarReprogramar, setConfirmarReprogramar] = useState(false);
 
+  // Finalizar desde el resumen: subtarea → se tilda; tarea → mismo cierre que su círculo
+  // (repetitiva o con historial incluidos); acción de seguimiento → formulario de Avanzar. Al
+  // terminar se ofrece "Deshacer" unos segundos, restaurando cómo estaban los datos antes.
+  const [deshacer, setDeshacer] = useState(null); // { texto, restaurar }
+  const [avanzando, setAvanzando] = useState(null); // { hilo, accion }
+  const snapshotRef = useRef(null);
+  const timerDeshacerRef = useRef(null);
+  useEffect(() => () => clearTimeout(timerDeshacerRef.current), []);
+  const ofrecerDeshacer = (texto, snapCore, snapAcciones) => {
+    clearTimeout(timerDeshacerRef.current);
+    setDeshacer({
+      texto,
+      restaurar: () => {
+        if (snapCore) setCore(snapCore);
+        if (snapAcciones) setAcciones(snapAcciones);
+        clearTimeout(timerDeshacerRef.current);
+        setDeshacer(null);
+      },
+    });
+    timerDeshacerRef.current = setTimeout(() => setDeshacer(null), 6000);
+  };
+  const tomarSnapshot = () => { snapshotRef.current = { core, acciones }; };
+  const finalizarSubtarea = (e) => {
+    const snap = core;
+    setCore((prev) => ({
+      ...prev,
+      hilos: prev.hilos.map((h) => (h.id === e.hilo.id ? { ...h, subtareas: (h.subtareas || []).map((st) => (st.id === e.subtarea.id ? { ...st, hecha: true } : st)) } : h)),
+    }));
+    ofrecerDeshacer("Subtarea finalizada.", snap, null);
+  };
+
   const salirSeleccion = () => { setSeleccionModo(false); setSeleccionados(new Set()); };
   const toggleSeleccionado = (key) => setSeleccionados((prev) => {
     const next = new Set(prev);
@@ -2407,7 +2438,31 @@ function ResumenHoyModal({ core, setCore, acciones, setAcciones, onOpen, onClose
     return null;
   };
 
-  const Fila = ({ e }) => {
+  const circuloStyle = { width: 18, height: 18, backgroundColor: "#FFFFFF", border: "2px solid #C9C1AE" };
+  const circuloFinalizar = (e, hiloDestino) => {
+    if (e.tipo === "tarea" || e.tipo === "accionTarea") {
+      return (
+        <span className="shrink-0 flex" onClickCapture={tomarSnapshot}>
+          <CasillaFinalizar
+            hilo={hiloDestino}
+            acciones={acciones}
+            setAcciones={setAcciones}
+            setCore={setCore}
+            size={18}
+            onFinalizado={(como) => ofrecerDeshacer(como === "ocurrencia" ? "Tarea completada, próxima programada." : "Tarea finalizada.", snapshotRef.current.core, snapshotRef.current.acciones)}
+          />
+        </span>
+      );
+    }
+    const onClick = e.tipo === "subtarea"
+      ? () => finalizarSubtarea(e)
+      : () => { tomarSnapshot(); setAvanzando({ hilo: hiloDestino, accion: e.accion }); };
+    return (
+      <button type="button" onClick={onClick} aria-label="Finalizar" className="shrink-0 rounded-full" style={circuloStyle} />
+    );
+  };
+
+  const fila = (e) => {
     const d = datosEvento(e);
     if (!d) return null;
     const { hiloDestino } = d;
@@ -2421,27 +2476,34 @@ function ResumenHoyModal({ core, setCore, acciones, setAcciones, onOpen, onClose
     );
 
     return (
-      <button
-        onClick={() => { if (seleccionModo) toggleSeleccionado(e.key); else { onClose(); onOpen("hilo", hiloDestino.id, focoDeEvento(e)); } }}
-        className="w-full text-left bg-white border rounded-sm p-2.5 mb-1.5 flex items-center gap-2"
+      <div
+        key={e.key}
+        className="w-full bg-white border rounded-sm p-2.5 mb-1.5 flex items-center gap-2"
         style={{ borderColor: seleccionModo && seleccionado ? "var(--tema-acento)" : "#E4DECF", backgroundColor: seleccionModo && seleccionado ? "#FBEEE7" : undefined }}
       >
-        {seleccionModo && (seleccionado ? <CheckSquare size={18} className="shrink-0 text-[var(--tema-acento)]" /> : <Square size={18} className="shrink-0 text-[#C9C1AE]" />)}
-        {contenido}
-      </button>
+        {!seleccionModo && circuloFinalizar(e, hiloDestino)}
+        <button
+          type="button"
+          onClick={() => { if (seleccionModo) toggleSeleccionado(e.key); else { onClose(); onOpen("hilo", hiloDestino.id, focoDeEvento(e)); } }}
+          className="min-w-0 flex-1 text-left flex items-center gap-2"
+        >
+          {seleccionModo && (seleccionado ? <CheckSquare size={18} className="shrink-0 text-[var(--tema-acento)]" /> : <Square size={18} className="shrink-0 text-[#C9C1AE]" />)}
+          {contenido}
+        </button>
+      </div>
     );
   };
 
   // Separa un bloque de fecha en las 4 sub-secciones (Tareas/Subtareas/Acciones en
   // tareas/Seguimientos) — solo muestra las que tienen contenido.
-  const Grupo = ({ items }) => {
+  const grupo = (items) => {
     const grupos = TIPOS_EVENTO_RESUMEN.map((tipo) => ({ tipo, items: items.filter((e) => e.tipo === tipo) })).filter((g) => g.items.length > 0);
     return (
       <>
         {grupos.map((g, i) => (
           <div key={g.tipo} className={i > 0 ? "mt-2 pt-2 border-t border-[#EFEBE0]" : ""}>
             <p className="text-[10px] font-bold tracking-wide text-[#8A8272] mb-1">{TITULOS_EVENTO_RESUMEN[g.tipo]}</p>
-            {g.items.map((e) => <Fila key={e.key} e={e} />)}
+            {g.items.map((e) => fila(e))}
           </div>
         ))}
       </>
@@ -2560,10 +2622,10 @@ function ResumenHoyModal({ core, setCore, acciones, setAcciones, onOpen, onClose
     }
   };
 
-  const Bloque = ({ titulo, tono, items, vacio }) => (
-    <div className="mb-3">
+  const bloque = ({ titulo, tono, items, vacio }) => (
+    <div key={titulo} className="mb-3">
       <p className={`text-sm font-bold tracking-wide mb-1.5 ${tono || "text-[#6B6352]"}`}>{titulo}{items.length > 0 ? ` (${items.length})` : ""}</p>
-      {items.length === 0 ? <p className="text-xs text-[#A69C88]">{vacio}</p> : <Grupo items={items} />}
+      {items.length === 0 ? <p className="text-xs text-[#A69C88]">{vacio}</p> : grupo(items)}
     </div>
   );
 
@@ -2578,14 +2640,12 @@ function ResumenHoyModal({ core, setCore, acciones, setAcciones, onOpen, onClose
           {seleccionModo ? "Cancelar selección" : "Reprogramar"}
         </button>
 
-        <Bloque titulo="Hoy" items={hoy} vacio="Nada programado para hoy." />
-        <Bloque titulo="Vencidas" tono="text-[var(--tema-urgenciaVencida)]" items={vencidas} vacio="No hay pendientes vencidas." />
-        <Bloque titulo="Próximos" items={proximosDefault} vacio="Nada programado por ahora." />
+        {bloque({ titulo: "Hoy", items: hoy, vacio: "Nada programado para hoy." })}
+        {bloque({ titulo: "Vencidas", tono: "text-[var(--tema-urgenciaVencida)]", items: vencidas, vacio: "No hay pendientes vencidas." })}
+        {bloque({ titulo: "Próximos", items: proximosDefault, vacio: "Nada programado por ahora." })}
 
-        {tramos.map((tr) => (
-          <Bloque key={tr.desde} titulo={`Del ${nombreDia(tr.desde)} ${fmtDate(tr.desde)} al ${nombreDia(tr.hasta)} ${fmtDate(tr.hasta)}`} items={tr.items} vacio="Nada programado en este tramo." />
-        ))}
-        {mostroTodas && <Bloque titulo="Todas las siguientes" items={masAlla} vacio="Nada más programado." />}
+        {tramos.map((tr) => bloque({ titulo: `Del ${nombreDia(tr.desde)} ${fmtDate(tr.desde)} al ${nombreDia(tr.hasta)} ${fmtDate(tr.hasta)}`, items: tr.items, vacio: "Nada programado en este tramo." }))}
+        {mostroTodas && bloque({ titulo: "Todas las siguientes", items: masAlla, vacio: "Nada más programado." })}
 
         {!mostroTodas && (
           masAlla.length === 0 ? (
@@ -2612,7 +2672,7 @@ function ResumenHoyModal({ core, setCore, acciones, setAcciones, onOpen, onClose
         </button>
         {verSinFecha && (
           <div className="mt-2">
-            {sinFecha.length === 0 ? <p className="text-xs text-[#A69C88]">No hay actividades sin fecha.</p> : <Grupo items={sinFecha} />}
+            {sinFecha.length === 0 ? <p className="text-xs text-[#A69C88]">No hay actividades sin fecha.</p> : grupo(sinFecha)}
           </div>
         )}
         <div className="flex gap-2 mt-3">
@@ -2662,6 +2722,29 @@ function ResumenHoyModal({ core, setCore, acciones, setAcciones, onOpen, onClose
           onCancel={() => setConfirmarReprogramar(false)}
           onConfirm={reprogramarSeleccionadas}
         />
+      )}
+      {avanzando && (
+        <AvanzarHiloForm
+          hilo={avanzando.hilo}
+          pendienteActual={avanzando.accion}
+          core={core}
+          setCore={setCore}
+          acciones={acciones}
+          setAcciones={setAcciones}
+          onGuardado={() => ofrecerDeshacer("Acción registrada.", null, snapshotRef.current.acciones)}
+          onClose={() => setAvanzando(null)}
+        />
+      )}
+      {deshacer && !seleccionModo && (
+        <div className="fixed inset-x-0 bottom-0 z-20 flex justify-center pointer-events-none">
+          <div
+            className="pointer-events-auto w-full max-w-md mx-3 mb-3 rounded-sm shadow-lg px-4 py-3 flex items-center justify-between gap-3"
+            style={{ backgroundColor: "#2A2F36", paddingBottom: "calc(0.75rem + env(safe-area-inset-bottom))" }}
+          >
+            <span className="text-sm text-white">{deshacer.texto}</span>
+            <button type="button" onClick={deshacer.restaurar} className="shrink-0 text-sm font-bold text-[#F1DFB9] underline underline-offset-2">Deshacer</button>
+          </div>
+        </div>
       )}
     </Modal>
   );
@@ -3783,7 +3866,8 @@ function CalendarioView({ core, setCore, acciones, setAcciones, onOpen, t }) {
 // doble clic para editar el nombre, "+" para crear, "Eliminar" si está vacía.
 // Casilla para marcar un hilo (o tarea) como finalizado. Si ya tiene historial, pide un texto
 // de cierre para dejarlo registrado; si no tiene nada registrado todavía, cierra directo.
-function CasillaFinalizar({ hilo, acciones, setAcciones, setCore, size = 20 }) {
+// onFinalizado (opcional): se llama al terminar, con "cerrada" o "ocurrencia" (repetitiva completada una vez).
+function CasillaFinalizar({ hilo, acciones, setAcciones, setCore, size = 20, onFinalizado }) {
   const [pidiendoTexto, setPidiendoTexto] = useState(false);
   const finalizado = hilo.estado === "Cerrado";
   const tieneHistorial = acciones.some((a) => a.hiloId === hilo.id && a.estado === "Realizada");
@@ -3804,11 +3888,13 @@ function CasillaFinalizar({ hilo, acciones, setAcciones, setCore, size = 20 }) {
   const cerrarDirecto = () => {
     setCore((prev) => ({ ...prev, hilos: prev.hilos.map((h) => (h.id === hilo.id ? { ...h, estado: "Cerrado" } : h)) }));
     limpiarPendientes();
+    onFinalizado?.("cerrada");
   };
   const cerrarConTexto = (texto) => {
     setCore((prev) => ({ ...prev, hilos: prev.hilos.map((h) => (h.id === hilo.id ? { ...h, estado: "Cerrado", notaCierre: texto } : h)) }));
     limpiarPendientes();
     setPidiendoTexto(false);
+    onFinalizado?.("cerrada");
   };
 
   const cerrar = () => {
@@ -3848,6 +3934,7 @@ function CasillaFinalizar({ hilo, acciones, setAcciones, setCore, size = 20 }) {
         : a))];
     });
     setPreguntandoRecurrente(false);
+    onFinalizado?.("ocurrencia");
   };
 
   const onClick = (e) => {
@@ -6996,7 +7083,7 @@ function AgregarTareaForm({ core, acciones = [], modoVinculo, hiloClienteId, per
 }
 
 // Avanzar un hilo: registra lo que se acaba de hacer y, opcionalmente, programa la próxima acción — en un solo paso.
-function AvanzarHiloForm({ hilo, pendienteActual, core, setCore, acciones, setAcciones, onClose }) {
+function AvanzarHiloForm({ hilo, pendienteActual, core, setCore, acciones, setAcciones, onClose, onGuardado }) {
   const esTarea = hilo.tipo === "tarea";
   const [tipoAccionId1, setTipoAccionId1] = useState(pendienteActual?.tipoAccionId || (esTarea ? "" : tipoDefaultId(core)));
   const [notas1, setNotas1] = useState("");
@@ -7040,6 +7127,7 @@ function AvanzarHiloForm({ hilo, pendienteActual, core, setCore, acciones, setAc
       }
       return next;
     });
+    onGuardado?.();
     onClose();
   };
 
